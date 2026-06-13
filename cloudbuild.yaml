@@ -1,0 +1,120 @@
+# Cloud Build pipeline: build and deploy the three flowd Cloud Run services.
+#
+# Substitutions used:
+#   _REGION         — Cloud Run region (default asia-south1)
+#   _ENV            — runtime env value passed to the services (default prod)
+#   _META_API_VER   — Meta Graph API version (default v21.0)
+#
+# Required Cloud Build IAM (grant to the Cloud Build service account):
+#   roles/run.admin
+#   roles/iam.serviceAccountUser
+#   roles/artifactregistry.writer  (or storage.admin for gcr.io)
+#
+# Required Secret Manager secrets accessed by the services at runtime:
+#   META_APP_SECRET, META_WEBHOOK_VERIFY_TOKEN, TOKEN_ENCRYPTION_KEY
+# Bind them to the Cloud Run revision with --set-secrets.
+
+substitutions:
+  _REGION: asia-south1
+  _ENV: prod
+  _META_API_VER: v21.0
+
+steps:
+  # ---- API service ----
+  - id: build-api
+    name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --build-arg=SERVICE=apiserver
+      - -t
+      - gcr.io/$PROJECT_ID/flowd-api:$SHORT_SHA
+      - -t
+      - gcr.io/$PROJECT_ID/flowd-api:latest
+      - .
+  - id: push-api
+    name: gcr.io/cloud-builders/docker
+    args: ['push', '--all-tags', 'gcr.io/$PROJECT_ID/flowd-api']
+    waitFor: ['build-api']
+
+  # ---- Webhook service ----
+  - id: build-webhook
+    name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --build-arg=SERVICE=webhook
+      - -t
+      - gcr.io/$PROJECT_ID/flowd-webhook:$SHORT_SHA
+      - -t
+      - gcr.io/$PROJECT_ID/flowd-webhook:latest
+      - .
+  - id: push-webhook
+    name: gcr.io/cloud-builders/docker
+    args: ['push', '--all-tags', 'gcr.io/$PROJECT_ID/flowd-webhook']
+    waitFor: ['build-webhook']
+
+  # ---- Worker service ----
+  - id: build-worker
+    name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --build-arg=SERVICE=worker
+      - -t
+      - gcr.io/$PROJECT_ID/flowd-worker:$SHORT_SHA
+      - -t
+      - gcr.io/$PROJECT_ID/flowd-worker:latest
+      - .
+  - id: push-worker
+    name: gcr.io/cloud-builders/docker
+    args: ['push', '--all-tags', 'gcr.io/$PROJECT_ID/flowd-worker']
+    waitFor: ['build-worker']
+
+  # ---- Deploy ----
+  - id: deploy-api
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - flowd-api
+      - --image=gcr.io/$PROJECT_ID/flowd-api:$SHORT_SHA
+      - --region=${_REGION}
+      - --platform=managed
+      - --allow-unauthenticated
+      - --set-env-vars=ENV=${_ENV},GCP_PROJECT_ID=$PROJECT_ID,META_API_VERSION=${_META_API_VER},STORAGE_BUCKET=$PROJECT_ID-flowd-media
+      - --set-secrets=META_APP_SECRET=meta-app-secret:latest,META_APP_ID=meta-app-id:latest,TOKEN_ENCRYPTION_KEY=token-encryption-key:latest
+
+  - id: deploy-webhook
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - flowd-webhook
+      - --image=gcr.io/$PROJECT_ID/flowd-webhook:$SHORT_SHA
+      - --region=${_REGION}
+      - --platform=managed
+      - --allow-unauthenticated
+      - --set-env-vars=ENV=${_ENV},GCP_PROJECT_ID=$PROJECT_ID,META_API_VERSION=${_META_API_VER},PUBSUB_TOPIC=flowd-inbound-messages
+      - --set-secrets=META_APP_SECRET=meta-app-secret:latest,META_WEBHOOK_VERIFY_TOKEN=meta-webhook-verify-token:latest,TOKEN_ENCRYPTION_KEY=token-encryption-key:latest
+
+  - id: deploy-worker
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - flowd-worker
+      - --image=gcr.io/$PROJECT_ID/flowd-worker:$SHORT_SHA
+      - --region=${_REGION}
+      - --platform=managed
+      - --no-allow-unauthenticated   # Pub/Sub authenticates with the OIDC service account
+      - --set-env-vars=ENV=${_ENV},GCP_PROJECT_ID=$PROJECT_ID,META_API_VERSION=${_META_API_VER}
+      - --set-secrets=TOKEN_ENCRYPTION_KEY=token-encryption-key:latest
+
+images:
+  - gcr.io/$PROJECT_ID/flowd-api
+  - gcr.io/$PROJECT_ID/flowd-webhook
+  - gcr.io/$PROJECT_ID/flowd-worker
+
+options:
+  logging: CLOUD_LOGGING_ONLY

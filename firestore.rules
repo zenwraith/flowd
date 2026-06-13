@@ -1,0 +1,80 @@
+// flowd Firestore security rules.
+//
+// The dashboard reads conversation/message/product/order lists directly from
+// Firestore (see docs/03-api-contract.md "What the frontend reads directly").
+// These rules enforce strict tenant isolation on those reads and forbid client
+// writes entirely — every mutation goes through the backend API, which
+// authenticates with a service-account credential that bypasses these rules.
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- helpers ----------
+    function isAuthed() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function tenantOf() {
+      return userDoc().tenantId;
+    }
+
+    function isOwnTenant(tid) {
+      return isAuthed() && tenantOf() == tid;
+    }
+
+    // ---------- users ----------
+    // A user can read their own mapping (to discover their tenant id).
+    match /users/{uid} {
+      allow read:  if isAuthed() && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    // ---------- phone_index ----------
+    // Internal routing table — backend only.
+    match /phone_index/{pnid} {
+      allow read, write: if false;
+    }
+
+    // ---------- tenants ----------
+    match /tenants/{tid} {
+      allow read:  if isOwnTenant(tid);
+      allow write: if false;
+
+      match /products/{pid} {
+        allow read:  if isOwnTenant(tid);
+        allow write: if false;
+      }
+
+      match /conversations/{cid} {
+        allow read:  if isOwnTenant(tid);
+        allow write: if false;
+
+        match /messages/{mid} {
+          allow read:  if isOwnTenant(tid);
+          allow write: if false;
+        }
+      }
+
+      match /orders/{oid} {
+        allow read:  if isOwnTenant(tid);
+        allow write: if false;
+      }
+
+      match /templates/{tplid} {
+        allow read:  if isOwnTenant(tid);
+        allow write: if false;
+      }
+
+      match /automations/{cfg} {
+        allow read:  if isOwnTenant(tid);
+        allow write: if false;
+      }
+    }
+  }
+}

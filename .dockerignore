@@ -1,0 +1,15 @@
+.git
+.gitignore
+.env
+.env.*
+*.local
+docs/
+README.md
+Dockerfile
+.dockerignore
+cloudbuild.yaml
+firestore.rules
+bin/
+*.log
+.idea/
+.vscode/
